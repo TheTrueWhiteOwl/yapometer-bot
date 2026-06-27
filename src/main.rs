@@ -9,7 +9,7 @@ use std::{
 
 #[derive(Default, Deserialize, Serialize)]
 struct Data {
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing, default)]
     data_file: String,
     guild_channels: Mutex<HashMap<serenity::GuildId, HashSet<serenity::ChannelId>>>,
     channel_map: Mutex<HashMap<serenity::ChannelId, ChannelData>>,
@@ -257,8 +257,9 @@ async fn main() {
                     Ok(mut file) => {
                         let mut contents = String::new();
                         file.read_to_string(&mut contents)?;
-                        serde_json::from_str(&contents).unwrap_or_else(|_| {
-                            println!("Failed to parse data file, starting fresh.");
+                        serde_json::from_str(&contents).unwrap_or_else(|e| {
+                            println!("Failed to parse data file: {}", e);
+                            println!("Starting fresh");
                             Data::default()
                         })
                     }
