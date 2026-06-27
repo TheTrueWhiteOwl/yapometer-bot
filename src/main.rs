@@ -1,16 +1,31 @@
 use poise::serenity_prelude as serenity;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
+    fs::File,
+    io::{Read, Write},
     sync::Mutex,
 };
 
-#[derive(Default)]
+#[derive(Default, Deserialize, Serialize)]
 struct Data {
+    #[serde(skip_serializing)]
+    data_file: String,
     guild_channels: Mutex<HashMap<serenity::GuildId, HashSet<serenity::ChannelId>>>,
     channel_map: Mutex<HashMap<serenity::ChannelId, ChannelData>>,
 }
 
-#[derive(Default)]
+impl Data {
+    // Helper function to save current state to disk
+    fn save_to_file(&self) -> Result<(), Error> {
+        let json = serde_json::to_string_pretty(&*self)?;
+        let mut file = File::create(&self.data_file)?;
+        file.write_all(json.as_bytes())?;
+        Ok(())
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
 struct ChannelData {
     messages: u32,
     characters: u32,
@@ -32,6 +47,11 @@ async fn track_channel(
     } else {
         ctx.data().channel_map.lock().unwrap().entry(guild_channel.id).or_default();
         ctx.data().guild_channels.lock().unwrap().entry(guild_id).and_modify(|set| {set.insert(guild_channel.id);}).or_insert(HashSet::from([guild_channel.id]));
+
+        if let Err(e) = ctx.data().save_to_file() {
+            println!("Error saving data: {}", e);
+        }
+
         ctx.say(format!("Now tracking channel with id {}", guild_channel.id)).await?;
         guild_channel.say(ctx, "This channel is being tracked").await?;
     }
@@ -54,6 +74,11 @@ async fn untrack_channel(
         ctx.data().channel_map.lock().unwrap().remove(&guild_channel.id);
         // currently doesn't delete the entry even if tracked channels in that guild is empty
         ctx.data().guild_channels.lock().unwrap().entry(guild_id).and_modify(|set| {set.remove(&guild_channel.id);});
+
+        if let Err(e) = ctx.data().save_to_file() {
+            println!("Error saving data: {}", e);
+        }
+
         ctx.say(format!("No longer tracking channel with id {}", guild_channel.id)).await?;
         guild_channel.say(ctx, "This channel has stopped being tracked").await?;
     }
@@ -114,6 +139,8 @@ async fn event_handler(
     event: &serenity::FullEvent,
     data: &Data,
 ) -> Result<(), Error> {
+    let mut modified = false;
+
     if let serenity::FullEvent::GuildDelete { incomplete, full } = event {
         // If unavailable is false, the bot was kicked, banned, or the guild was deleted.
         // If it's true, the guild is just temporarily down/offline.
@@ -125,6 +152,7 @@ async fn event_handler(
                 for channel_id in tracked_channels {
                     channel_map.remove(&channel_id);
                 }
+                modified = true;
             }
         }
     } else if let serenity::FullEvent::Message { new_message } = event {
@@ -138,6 +166,13 @@ async fn event_handler(
         if let Some(stats) = channel_map.get_mut(&new_message.channel_id) {
             stats.messages += 1;
             stats.characters += new_message.content.chars().count() as u32;
+            modified = true;
+        }
+    }
+
+    if modified {
+        if let Err(e) = data.save_to_file() {
+            println!("Error saving data during event: {}", e);
         }
     }
     Ok(())
@@ -145,7 +180,8 @@ async fn event_handler(
 
 #[tokio::main]
 async fn main() {
-    let token = std::env::var("DISCORD_TOKEN").expect("missing DISCORD_TOKEN");
+    let token = std::env::var("YAPOMETER_DISCORD_TOKEN").expect("missing YAPOMETER_DISCORD_TOKEN");
+    let data_file = std::env::var("YAPOMETER_DATA_FILE").unwrap_or("yapometer_data.json".to_string());
     let intents = serenity::GatewayIntents::non_privileged() | serenity::GatewayIntents::MESSAGE_CONTENT;
 
     let framework = poise::Framework::builder()
@@ -164,7 +200,24 @@ async fn main() {
         .setup(|ctx, _ready, framework| {
             Box::pin(async move {
                 poise::builtins::register_globally(ctx, &framework.options().commands).await?;
-                Ok(Data::default())
+                let mut loaded_data: Data = match File::open(&data_file) {
+                    Ok(mut file) => {
+                        let mut contents = String::new();
+                        file.read_to_string(&mut contents)?;
+                        serde_json::from_str(&contents).unwrap_or_else(|_| {
+                            println!("Failed to parse data file, starting fresh.");
+                            Data::default()
+                        })
+                    }
+                    Err(_) => {
+                        println!("No data file found, starting fresh.");
+                        Data::default()
+                    }
+                };
+
+                loaded_data.data_file = data_file;
+
+                Ok(loaded_data)
             })
         })
         .build();
