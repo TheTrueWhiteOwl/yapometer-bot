@@ -9,6 +9,8 @@ use std::{
 use tokio_cron_scheduler::{Job, JobScheduler};
 use tokio::sync::OnceCell;
 
+const CHARACTER_SCALING: u32 = 50;
+
 #[derive(Default, Deserialize, Serialize)]
 struct Data {
     #[serde(skip_serializing, default)]
@@ -32,6 +34,30 @@ struct ChannelData {
     messages: u32,
     characters: u32,
 }
+
+impl ChannelData {
+    fn generate_message(&self) -> Option<String> {
+        let characters = self.characters / CHARACTER_SCALING;
+        if self.messages>=3000 || characters>=3000 {
+            Some(String::from("https://media.discordapp.net/attachments/1424067888381165709/1520507819487658204/yap_level_catastrophic.png?ex=6a421b81&is=6a40ca01&hm=29088db895d418f2d983ee77a883185ebade2e1c53d2ac37112d2610dd1abb24&=&format=webp&quality=lossless"))
+        } else if self.messages>=1000 || characters>=1000 {
+            Some(String::from("https://media.discordapp.net/attachments/1424067888381165709/1520507819747442769/yap_level_extreme.png?ex=6a421b81&is=6a40ca01&hm=8623a8003f585b1f123b38d148663cfc66ee264f70a0d25e1548cf2c639a4db4&=&format=webp&quality=lossless"))
+        } else if self.messages>=400 || characters>=400 {
+            Some(String::from("https://media.discordapp.net/attachments/1424067888381165709/1520507819995037838/yap_level_severe.png?ex=6a421b81&is=6a40ca01&hm=9bb636cab5618be89c4e9b03021a4731837f3e1f4e3ef799e0b9b7d988cf5c6d&=&format=webp&quality=lossless"))
+        } else if self.messages>=150 || characters>=150 {
+            Some(String::from("https://media.discordapp.net/attachments/1424067888381165709/1520507820259410040/yap_level_very_high.png?ex=6a421b82&is=6a40ca02&hm=e510547b3879cdd19193db211eb719a8d72feff8ad20169e96f0c65bb3c2d280&=&format=webp&quality=lossless"))
+        } else if self.messages>=100 || characters>=100 {
+            Some(String::from("https://media.discordapp.net/attachments/1424067888381165709/1520507820502417559/yap_level_high.png?ex=6a421b82&is=6a40ca02&hm=b1bae6e66849ce06bb4537eba594c148d8314f48b8761bba9267d1082e41daf2&=&format=webp&quality=lossless"))
+        } else if self.messages>=50 || characters>=50 {
+            Some(String::from("https://media.discordapp.net/attachments/1424067888381165709/1520506649087840316/image.png?ex=6a421a6a&is=6a40c8ea&hm=2f90ea852373857b2da68e2a3e647e291417e11f08463d4b8e08516171d555c6&=&format=webp&quality=lossless"))
+        } else if self.messages>=2 || characters>=200 {
+            Some(String::from("https://media.discordapp.net/attachments/1424067888381165709/1520802420018643044/image.png?ex=6a428520&is=6a4133a0&hm=8a597bbe9a80e48026ed2ef95704bb64a72ff1db4ee5f756e0b57a66582959b0&=&format=webp&quality=lossless"))
+        } else {
+            None
+        }
+    }
+}
+
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Context<'a> = poise::Context<'a, Arc<Data>, Error>;
 
@@ -300,7 +326,9 @@ async fn main() -> Result<(), Error> {
             let mut messages: Vec<(serenity::ChannelId, String)> = Vec::new();
             for (&channel_id, channel_data) in data_clone.channel_map.lock().unwrap().iter_mut() {
                 if channel_data.messages > 0 {
-                    messages.push((channel_id, "bababooey\n-# This channel has received at least one message since the routine ran automatically".to_string()));
+                    if let Some(message) = channel_data.generate_message() {
+                        messages.push((channel_id, message));
+                    }
                     *channel_data = ChannelData::default();
                     modified = true;
                 }
