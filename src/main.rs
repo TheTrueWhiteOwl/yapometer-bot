@@ -4,8 +4,10 @@ use std::{
     collections::{HashMap, HashSet},
     fs::File,
     io::{Read, Write},
-    sync::Mutex,
+    sync::{Mutex, Arc},
 };
+use tokio_cron_scheduler::{Job, JobScheduler};
+use tokio::sync::OnceCell;
 
 #[derive(Default, Deserialize, Serialize)]
 struct Data {
@@ -31,7 +33,7 @@ struct ChannelData {
     characters: u32,
 }
 type Error = Box<dyn std::error::Error + Send + Sync>;
-type Context<'a> = poise::Context<'a, Data, Error>;
+type Context<'a> = poise::Context<'a, Arc<Data>, Error>;
 
 #[poise::command(slash_command, ephemeral, guild_only)]
 async fn track_channel(
@@ -232,12 +234,40 @@ async fn event_handler(
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> Result<(), Error> {
     let token = std::env::var("YAPOMETER_DISCORD_TOKEN").expect("missing YAPOMETER_DISCORD_TOKEN");
     let data_file =
         std::env::var("YAPOMETER_DATA_FILE").unwrap_or("yapometer_data.json".to_string());
     let intents =
         serenity::GatewayIntents::non_privileged() | serenity::GatewayIntents::MESSAGE_CONTENT;
+
+    let discord_ctx: Arc<OnceCell<serenity::Context>> = Arc::new(OnceCell::new());
+    let discord_ctx_clone = Arc::clone(&discord_ctx);
+
+    let mut data_struct: Data = match File::open(&data_file) {
+        Ok(mut file) => {
+            let mut contents = String::new();
+            file.read_to_string(&mut contents)?;
+            serde_json::from_str(&contents).unwrap_or_else(|e| {
+                println!("Failed to parse data file: {}", e);
+                println!("Starting fresh");
+                Data::default()
+            })
+        }
+        Err(_) => {
+            println!("No data file found, starting fresh.");
+            Data::default()
+        }
+    };
+
+    data_struct.data_file = data_file;
+    if let Err(e) = data_struct.save_to_file() {
+        println!("Error during initial write to file: {}", e);
+    } else {
+        println!("Successful initial write to file.");
+    }
+    let data = Arc::new(data_struct);
+    let data_clone = Arc::clone(&data);
 
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {
@@ -253,31 +283,53 @@ async fn main() {
         .setup(|ctx, _ready, framework| {
             Box::pin(async move {
                 poise::builtins::register_globally(ctx, &framework.options().commands).await?;
-                let mut loaded_data: Data = match File::open(&data_file) {
-                    Ok(mut file) => {
-                        let mut contents = String::new();
-                        file.read_to_string(&mut contents)?;
-                        serde_json::from_str(&contents).unwrap_or_else(|e| {
-                            println!("Failed to parse data file: {}", e);
-                            println!("Starting fresh");
-                            Data::default()
-                        })
-                    }
-                    Err(_) => {
-                        println!("No data file found, starting fresh.");
-                        Data::default()
-                    }
-                };
-
-                loaded_data.data_file = data_file;
-
-                Ok(loaded_data)
+                discord_ctx_clone.set(ctx.clone())?;
+                Ok(data_clone)
             })
         })
         .build();
 
-    let client = serenity::ClientBuilder::new(token, intents)
+    let sched = JobScheduler::new().await?;
+
+    let job = Job::new_async("0 59 23 * * *", move |_id, _lock| {
+        let data_clone = Arc::clone(&data);
+        let discord_ctx_clone = Arc::clone(&discord_ctx);
+        Box::pin(async move {
+            println!("Running once-a-day async background task...");
+            let mut modified = false;
+            let mut messages: Vec<(serenity::ChannelId, String)> = Vec::new();
+            for (&channel_id, channel_data) in data_clone.channel_map.lock().unwrap().iter_mut() {
+                if channel_data.messages > 0 {
+                    messages.push((channel_id, "bababooey\n-# This channel has received at least one message since the routine ran automatically".to_string()));
+                    *channel_data = ChannelData::default();
+                    modified = true;
+                }
+            }
+
+            if modified && let Err(e) = data_clone.save_to_file() {
+                println!("Error saving data during event: {}", e);
+            }
+
+            for (channel_id, message_str) in messages {
+                let message = serenity::CreateMessage::new().content(&message_str);
+                if let Err(e) = channel_id.send_message(&discord_ctx_clone.get().unwrap().http, message).await {
+                    println!("Error sending message ({}) to channel {}: {}", message_str, channel_id, e);
+                }
+            }
+            println!("Task complete!");
+        })
+    })?;
+
+    println!("Starting cron scheduler...");
+    sched.add(job).await?;
+    sched.start().await?;
+    println!("Cron scheduler successfully started!");
+
+    let mut client = serenity::ClientBuilder::new(token, intents)
         .framework(framework)
-        .await;
-    client.unwrap().start().await.unwrap();
+        .await?;
+    println!("Starting Discord bot...");
+    client.start().await?; // This blocks forever
+
+    Ok(())
 }
